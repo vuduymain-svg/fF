@@ -81,6 +81,7 @@ fun DashboardScreen(
     onLaunchTft: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
+    onOpenAppDetails: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onSelectPresetMode: (TftPresetMode) -> Unit,
     modifier: Modifier = Modifier
@@ -115,6 +116,7 @@ fun DashboardScreen(
                     permissions = permissions,
                     onOpenAccessibilitySettings = onOpenAccessibilitySettings,
                     onOpenOverlaySettings = onOpenOverlaySettings,
+                    onOpenAppDetails = onOpenAppDetails,
                     onRequestNotificationPermission = onRequestNotificationPermission
                 )
             }
@@ -359,6 +361,7 @@ private fun PermissionChecklistCard(
     permissions: PermissionStatus,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
+    onOpenAppDetails: () -> Unit,
     onRequestNotificationPermission: () -> Unit
 ) {
     Card(
@@ -386,6 +389,42 @@ private fun PermissionChecklistCard(
                 testTag = "permission_a11y_button",
                 onClick = onOpenAccessibilitySettings
             )
+
+            AnimatedVisibility(visible = !permissions.accessibilityEnabled) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = ArcaneGold.copy(alpha = 0.10f),
+                    border = BorderStroke(1.dp, ArcaneGold.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Bị mờ 'Cài đặt hạn chế' (Xiaomi / Android 13+)?",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = ArcaneGold
+                        )
+                        Text(
+                            text = "1. Bấm nút bên dưới để mở Thông tin ứng dụng TFT Auto.\n2. Bấm dấu 3 chấm (⋮) góc trên phải hoặc cuộn xuống cuối -> chọn 'Cho phép cài đặt bị hạn chế' và xác nhận mật khẩu.\n3. Quay lại đây mở Trợ năng để gạt bật TFT Auto.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        OutlinedButton(
+                            onClick = onOpenAppDetails,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("open_app_details_button"),
+                            border = BorderStroke(1.dp, ArcaneGold),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = ArcaneGold)
+                        ) {
+                            Text("Mở Thông tin app (Gỡ cài đặt hạn chế)")
+                        }
+                    }
+                }
+            }
 
             PermissionRow(
                 icon = Icons.Filled.Layers,

@@ -248,6 +248,16 @@ class TftViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun buildAppDetailsSettingsIntent(): Intent {
+        val pkg = getApplication<Application>().packageName
+        return Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:$pkg")
+        ).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+    }
+
     fun launchTftGame(): Boolean {
         val ctx = getApplication<Application>()
         val pkg = findInstalledTftPackage(ctx) ?: return false

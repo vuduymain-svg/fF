@@ -250,6 +250,9 @@ fun TftAutoApp(viewModel: TftViewModel) {
                         onOpenOverlaySettings = {
                             context.startActivity(viewModel.buildOverlaySettingsIntent())
                         },
+                        onOpenAppDetails = {
+                            context.startActivity(viewModel.buildAppDetailsSettingsIntent())
+                        },
                         onRequestNotificationPermission = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
