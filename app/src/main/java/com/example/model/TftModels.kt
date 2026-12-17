@@ -4,13 +4,17 @@ enum class TftPresetMode(
     val title: String,
     val subtitle: String
 ) {
+    COMBO_1M_XP_30S_SHOP(
+        title = "Tổ hợp: 1p Mua XP • 30s Cửa hàng",
+        subtitle = "Tự nhận/chơi lại trận; cứ 60s bấm Mua XP 1 lần, cứ 30s mở Cửa hàng mua 1 tướng."
+    ),
     PASS_XP_AFK(
         title = "Farm XP Vé Sự Kiện",
         subtitle = "Tự tìm trận, chấp nhận, bấm tiếp tục và giữ hoạt động trong trận."
     ),
     SURVIVAL_BUY(
         title = "Treo Máy Mua Tướng",
-        subtitle = "Tự nhận trận, mua XP và tướng cửa hàng định kỳ để trụ hạng lâu hơn."
+        subtitle = "Tự nhận trận, mua XP và nhiều ô tướng cửa hàng định kỳ để trụ hạng lâu hơn."
     ),
     QUEUE_ONLY(
         title = "Chỉ Tự Nhận Trận",
@@ -39,7 +43,7 @@ data class TftTriggerRule(
 )
 
 data class AutomationSettings(
-    val presetMode: TftPresetMode = TftPresetMode.SURVIVAL_BUY,
+    val presetMode: TftPresetMode = TftPresetMode.COMBO_1M_XP_30S_SHOP,
     val scanIntervalMs: Long = 900L,
     val jitterDp: Int = 8,
     val randomDelayMs: Int = 250,

@@ -30,12 +30,13 @@ class SettingsRepository(private val context: Context) {
         val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
         val AUTO_STOP_MATCHES = intPreferencesKey("auto_stop_matches")
         val RULES_JSON = stringPreferencesKey("rules_json")
+        val RULES_VERSION = intPreferencesKey("rules_schema_version")
     }
 
     val settingsFlow: Flow<AutomationSettings> = context.tftDataStore.data.map { prefs ->
-        val modeName = prefs[Keys.PRESET_MODE] ?: TftPresetMode.SURVIVAL_BUY.name
+        val modeName = prefs[Keys.PRESET_MODE] ?: TftPresetMode.COMBO_1M_XP_30S_SHOP.name
         val mode = runCatching { TftPresetMode.valueOf(modeName) }
-            .getOrDefault(TftPresetMode.SURVIVAL_BUY)
+            .getOrDefault(TftPresetMode.COMBO_1M_XP_30S_SHOP)
 
         AutomationSettings(
             presetMode = mode,
@@ -48,11 +49,20 @@ class SettingsRepository(private val context: Context) {
     }
 
     val rulesFlow: Flow<List<TftTriggerRule>> = context.tftDataStore.data.map { prefs ->
+        val savedVersion = prefs[Keys.RULES_VERSION] ?: 1
         val raw = prefs[Keys.RULES_JSON]
-        if (raw.isNullOrBlank()) {
-            TftPresets.defaultRules()
+        if (raw.isNullOrBlank() || savedVersion < CURRENT_RULES_VERSION) {
+            val customOnly = if (!raw.isNullOrBlank()) {
+                decodeRules(raw).filter { it.id.startsWith("custom_") }
+            } else {
+                emptyList()
+            }
+            val modeName = prefs[Keys.PRESET_MODE] ?: TftPresetMode.COMBO_1M_XP_30S_SHOP.name
+            val mode = runCatching { TftPresetMode.valueOf(modeName) }
+                .getOrDefault(TftPresetMode.COMBO_1M_XP_30S_SHOP)
+            TftPresets.applyPresetMode(mode, TftPresets.defaultRules()) + customOnly
         } else {
-            decodeRules(raw).ifEmpty { TftPresets.defaultRules() }
+            decodeRules(raw).ifEmpty { TftPresets.applyPresetMode(TftPresetMode.COMBO_1M_XP_30S_SHOP, TftPresets.defaultRules()) }
         }
     }
 
@@ -70,6 +80,7 @@ class SettingsRepository(private val context: Context) {
     suspend fun saveRules(rules: List<TftTriggerRule>) {
         context.tftDataStore.edit { prefs ->
             prefs[Keys.RULES_JSON] = encodeRules(rules)
+            prefs[Keys.RULES_VERSION] = CURRENT_RULES_VERSION
         }
     }
 
@@ -122,5 +133,9 @@ class SettingsRepository(private val context: Context) {
                 }
             }
         }.getOrDefault(emptyList())
+    }
+
+    companion object {
+        const val CURRENT_RULES_VERSION = 3
     }
 }

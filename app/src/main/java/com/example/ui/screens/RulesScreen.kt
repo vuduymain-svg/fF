@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,6 +22,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Colorize
@@ -117,10 +123,11 @@ fun RulesScreen(
                             color = HextechCyan
                         )
                         Text(
-                            text = "Mỗi dòng dưới đây là một điểm ngắm trên màn hình ngang TFT. Bạn có thể bấm 'Chấm trên game' để kéo tâm ngắm đè trực tiếp lên nút Chấp nhận / Mua XP / Chơi lại trong game và lấy đúng tọa độ + màu sắc máy bạn.",
+                            text = "Bố cục đã căn theo TFT Mobile: Cửa hàng ở trên cùng, Mua XP ở góc dưới trái, nút Mở Cửa hàng & Đổi lại ở góc dưới phải. Bạn có thể bấm 'Chấm điểm' để tinh chỉnh trực tiếp trên màn hình.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        TftLayoutMiniMap(rules = rules)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -472,3 +479,86 @@ private fun RuleEditorSheetContent(
         }
     }
 }
+
+@Composable
+private fun TftLayoutMiniMap(rules: List<TftTriggerRule>) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(2.15f)
+            .clip(RoundedCornerShape(12.dp))
+            .background(ObsidianBg)
+            .border(1.dp, ObsidianOutline, RoundedCornerShape(12.dp))
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+
+            // Top 5-card TFT Mobile Shop bar outline
+            drawRoundRect(
+                color = ArcaneGold.copy(alpha = 0.25f),
+                topLeft = Offset(w * 0.29f, h * 0.03f),
+                size = Size(w * 0.69f, h * 0.30f),
+                cornerRadius = CornerRadius(6f, 6f),
+                style = Stroke(width = 2f)
+            )
+
+            // Center arena hex hint
+            drawRoundRect(
+                color = HextechCyan.copy(alpha = 0.14f),
+                topLeft = Offset(w * 0.22f, h * 0.36f),
+                size = Size(w * 0.56f, h * 0.48f),
+                cornerRadius = CornerRadius(10f, 10f),
+                style = Stroke(width = 1.5f)
+            )
+
+            // Bottom-left Mua XP circle
+            drawCircle(
+                color = HextechCyan.copy(alpha = 0.28f),
+                radius = h * 0.10f,
+                center = Offset(w * 0.09f, h * 0.87f),
+                style = Stroke(width = 2f)
+            )
+
+            // Bottom-right Shop/Gold & Reroll circles
+            drawCircle(
+                color = ArcaneGold.copy(alpha = 0.28f),
+                radius = h * 0.09f,
+                center = Offset(w * 0.94f, h * 0.88f),
+                style = Stroke(width = 2f)
+            )
+            drawCircle(
+                color = ArcaneGold.copy(alpha = 0.20f),
+                radius = h * 0.08f,
+                center = Offset(w * 0.94f, h * 0.69f),
+                style = Stroke(width = 1.5f)
+            )
+
+            // Active rule trigger dots
+            rules.filter { it.enabled }.forEach { rule ->
+                val center = Offset(w * rule.xNorm, h * rule.yNorm)
+                val dotColor = if (rule.type == TriggerType.COLOR_MATCH) HextechCyan else ArcaneGold
+                drawCircle(
+                    color = dotColor.copy(alpha = 0.28f),
+                    radius = 14f,
+                    center = center
+                )
+                drawCircle(
+                    color = dotColor,
+                    radius = 6f,
+                    center = center
+                )
+            }
+        }
+
+        Text(
+            text = "Bản đồ màn ngang TFT Mobile",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(8.dp)
+        )
+    }
+}
+

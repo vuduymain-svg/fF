@@ -429,29 +429,105 @@ class ScreenVisionService : Service() {
 
                     // Priority 2: Periodic in-game actions when no UI prompt matched
                     if (executedRule == null) {
-                        for (rule in rules.filter { it.type == TriggerType.PERIODIC_TAP }) {
-                            val lastFired = lastTriggerTimes[rule.id] ?: 0L
-                            if (now - lastFired < rule.cooldownSec * 1000L) continue
+                        val openShopRule = rules.firstOrNull {
+                            it.id == "open_shop" && it.type == TriggerType.PERIODIC_TAP
+                        }
+                        val firstBuyRule = rules.firstOrNull {
+                            it.id.startsWith("buy_shop_") && it.type == TriggerType.PERIODIC_TAP
+                        }
+                        val jitterPx = settings.jitterDp * (densityDpi / 160f)
 
-                            val tapX = rule.xNorm * curW
-                            val tapY = rule.yNorm * curH
-                            val jitterPx = settings.jitterDp * (densityDpi / 160f)
-                            val ok = a11yService.dispatchHumanTap(
-                                tapX, tapY, curW.toFloat(), curH.toFloat(), jitterPx
-                            )
-                            if (ok) {
-                                lastTriggerTimes[rule.id] = now
-                                executedRule = rule
-                                TftAutomationStateHolder.updateTelemetry {
-                                    it.copy(
-                                        totalTaps = it.totalTaps + 1,
-                                        lastMatchedRuleName = rule.name,
-                                        currentPhaseLabel = "Treo trận: ${rule.name}"
+                        if (settings.presetMode == TftPresetMode.COMBO_1M_XP_30S_SHOP &&
+                            openShopRule != null && firstBuyRule != null
+                        ) {
+                            val lastShopCycle = lastTriggerTimes[openShopRule.id] ?: 0L
+                            if (now - lastShopCycle >= openShopRule.cooldownSec * 1000L) {
+                                val shopBtnColor = TftAutomationStateHolder.sampleColorAt(
+                                    openShopRule.xNorm,
+                                    openShopRule.yNorm
+                                )
+                                val isShopAlreadyOpen = shopBtnColor != null &&
+                                    android.graphics.Color.red(shopBtnColor) > 130 &&
+                                    android.graphics.Color.green(shopBtnColor) > 95 &&
+                                    (android.graphics.Color.red(shopBtnColor) - android.graphics.Color.blue(shopBtnColor)) > 35
+
+                                var tapsCounted = 0
+                                if (!isShopAlreadyOpen) {
+                                    val opened = a11yService.dispatchHumanTap(
+                                        openShopRule.xNorm * curW,
+                                        openShopRule.yNorm * curH,
+                                        curW.toFloat(),
+                                        curH.toFloat(),
+                                        jitterPx
                                     )
+                                    if (opened) {
+                                        tapsCounted++
+                                        delay(650L)
+                                    }
                                 }
-                                TftAutomationStateHolder.addLog("Thực hiện: ${rule.name}", isAction = true)
-                                updateHudOnly()
-                                break
+
+                                val bought = a11yService.dispatchHumanTap(
+                                    firstBuyRule.xNorm * curW,
+                                    firstBuyRule.yNorm * curH,
+                                    curW.toFloat(),
+                                    curH.toFloat(),
+                                    jitterPx
+                                )
+                                if (bought) {
+                                    tapsCounted++
+                                }
+
+                                if (tapsCounted > 0) {
+                                    lastTriggerTimes[openShopRule.id] = now
+                                    lastTriggerTimes[firstBuyRule.id] = now
+                                    executedRule = firstBuyRule
+                                    val actionMsg = if (isShopAlreadyOpen) {
+                                        "Tổ hợp 30s: Cửa hàng đang mở -> Mua 1 tướng"
+                                    } else {
+                                        "Tổ hợp 30s: Mở Cửa hàng -> Mua 1 tướng"
+                                    }
+                                    TftAutomationStateHolder.updateTelemetry {
+                                        it.copy(
+                                            totalTaps = it.totalTaps + tapsCounted,
+                                            lastMatchedRuleName = firstBuyRule.name,
+                                            currentPhaseLabel = actionMsg
+                                        )
+                                    }
+                                    TftAutomationStateHolder.addLog(actionMsg, isAction = true)
+                                    updateHudOnly()
+                                }
+                            }
+                        }
+
+                        if (executedRule == null) {
+                            for (rule in rules.filter { it.type == TriggerType.PERIODIC_TAP }) {
+                                if (settings.presetMode == TftPresetMode.COMBO_1M_XP_30S_SHOP &&
+                                    (rule.id == "open_shop" || rule.id == "buy_shop_1")
+                                ) {
+                                    continue
+                                }
+                                val lastFired = lastTriggerTimes[rule.id] ?: 0L
+                                if (now - lastFired < rule.cooldownSec * 1000L) continue
+
+                                val tapX = rule.xNorm * curW
+                                val tapY = rule.yNorm * curH
+                                val ok = a11yService.dispatchHumanTap(
+                                    tapX, tapY, curW.toFloat(), curH.toFloat(), jitterPx
+                                )
+                                if (ok) {
+                                    lastTriggerTimes[rule.id] = now
+                                    executedRule = rule
+                                    TftAutomationStateHolder.updateTelemetry {
+                                        it.copy(
+                                            totalTaps = it.totalTaps + 1,
+                                            lastMatchedRuleName = rule.name,
+                                            currentPhaseLabel = "Treo trận: ${rule.name}"
+                                        )
+                                    }
+                                    TftAutomationStateHolder.addLog("Thực hiện: ${rule.name}", isAction = true)
+                                    updateHudOnly()
+                                    break
+                                }
                             }
                         }
                     }

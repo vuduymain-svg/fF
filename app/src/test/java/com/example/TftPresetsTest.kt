@@ -29,11 +29,30 @@ class TftPresetsTest {
     }
 
     @Test
-    fun `survival buy preset enables all default rules`() {
+    fun `survival buy preset enables shop and buy xp while keeping reroll optional`() {
         val updated = TftPresets.applyPresetMode(
             TftPresetMode.SURVIVAL_BUY,
             TftPresets.defaultRules()
         )
-        assertTrue(updated.all { it.enabled })
+        val enabledIds = updated.filter { it.enabled }.map { it.id }.toSet()
+        assertTrue("buy_xp" in enabledIds)
+        assertTrue("buy_shop_1" in enabledIds)
+        assertTrue("reroll_shop" !in enabledIds)
+    }
+
+    @Test
+    fun `combo preset sets 60s buy xp and 30s open shop and buy 1 champion`() {
+        val updated = TftPresets.applyPresetMode(
+            TftPresetMode.COMBO_1M_XP_30S_SHOP,
+            TftPresets.defaultRules()
+        ).associateBy { it.id }
+
+        assertTrue(updated["buy_xp"]!!.enabled)
+        assertEquals(60, updated["buy_xp"]!!.cooldownSec)
+        assertTrue(updated["open_shop"]!!.enabled)
+        assertEquals(30, updated["open_shop"]!!.cooldownSec)
+        assertTrue(updated["buy_shop_1"]!!.enabled)
+        assertEquals(30, updated["buy_shop_1"]!!.cooldownSec)
+        assertTrue(!updated["buy_shop_2"]!!.enabled)
     }
 }
