@@ -1,0 +1,6 @@
+{
+  "name": "TFT Auto",
+  "description": "Ứng dụng APK cài riêng hỗ trợ nhìn màn hình trực tiếp và tự động thao tác treo máy cho game TFT.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

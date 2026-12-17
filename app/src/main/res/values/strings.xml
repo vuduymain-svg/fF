@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">TFT Auto</string>
+    <string name="accessibility_service_description">Cho phép TFT Auto thực hiện thao tác chạm và vuốt tự động lên màn hình game Đấu Trường Chân Lý (TFT) theo kịch bản bạn cấu hình.</string>
+    <string name="notification_channel_name">Trạng thái treo máy TFT</string>
+    <string name="notification_channel_desc">Thông báo duy trì dịch vụ nhìn màn hình và tự động thao tác cho TFT.</string>
+    <string name="notification_title_running">TFT Auto đang treo máy</string>
+    <string name="notification_title_paused">TFT Auto đang tạm dừng</string>
+    <string name="notification_action_stop">Dừng lại</string>
+</resources>
