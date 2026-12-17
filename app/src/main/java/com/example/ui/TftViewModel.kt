@@ -187,7 +187,7 @@ class TftViewModel(application: Application) : AndroidViewModel(application) {
             putExtra(ScreenVisionService.EXTRA_RESULT_CODE, resultCode)
             putExtra(ScreenVisionService.EXTRA_RESULT_DATA, resultData)
         }
-        ContextCompat.startForegroundService(ctx, intent)
+        runCatching { ContextCompat.startForegroundService(ctx, intent) }
     }
 
     fun toggleBotActive() {
@@ -195,7 +195,7 @@ class TftViewModel(application: Application) : AndroidViewModel(application) {
         val intent = Intent(ctx, ScreenVisionService::class.java).apply {
             action = ScreenVisionService.ACTION_TOGGLE_BOT
         }
-        ctx.startService(intent)
+        runCatching { ctx.startService(intent) }
     }
 
     fun stopVisionService() {
@@ -203,7 +203,7 @@ class TftViewModel(application: Application) : AndroidViewModel(application) {
         val intent = Intent(ctx, ScreenVisionService::class.java).apply {
             action = ScreenVisionService.ACTION_STOP_SERVICE
         }
-        ctx.startService(intent)
+        runCatching { ctx.startService(intent) }
     }
 
     fun openCrosshairPicker(ruleId: String? = null) {
@@ -212,7 +212,7 @@ class TftViewModel(application: Application) : AndroidViewModel(application) {
             action = ScreenVisionService.ACTION_START_PICKER
             putExtra(ScreenVisionService.EXTRA_TARGET_RULE_ID, ruleId)
         }
-        ctx.startService(intent)
+        runCatching { ctx.startService(intent) }
     }
 
     fun createEmptyCustomRule(): TftTriggerRule {

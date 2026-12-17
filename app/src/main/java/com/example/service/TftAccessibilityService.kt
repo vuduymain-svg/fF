@@ -43,12 +43,16 @@ class TftAccessibilityService : AccessibilityService() {
     suspend fun dispatchHumanTap(
         xPx: Float,
         yPx: Float,
+        maxWidthPx: Float,
+        maxHeightPx: Float,
         jitterPx: Float = 12f
     ): Boolean {
         val offsetX = if (jitterPx > 0f) Random.nextFloat() * jitterPx * 2f - jitterPx else 0f
         val offsetY = if (jitterPx > 0f) Random.nextFloat() * jitterPx * 2f - jitterPx else 0f
-        val finalX = (xPx + offsetX).coerceAtLeast(1f)
-        val finalY = (yPx + offsetY).coerceAtLeast(1f)
+        val safeMaxX = (maxWidthPx - 2f).coerceAtLeast(2f)
+        val safeMaxY = (maxHeightPx - 2f).coerceAtLeast(2f)
+        val finalX = (xPx + offsetX).coerceIn(2f, safeMaxX)
+        val finalY = (yPx + offsetY).coerceIn(2f, safeMaxY)
 
         val path = Path().apply {
             moveTo(finalX, finalY)
@@ -60,21 +64,25 @@ class TftAccessibilityService : AccessibilityService() {
             .build()
 
         return suspendCancellableCoroutine { continuation ->
-            val dispatched = dispatchGesture(
-                gesture,
-                object : GestureResultCallback() {
-                    override fun onCompleted(gestureDescription: GestureDescription?) {
-                        if (continuation.isActive) continuation.resume(true)
-                    }
+            try {
+                val dispatched = dispatchGesture(
+                    gesture,
+                    object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            if (continuation.isActive) continuation.resume(true)
+                        }
 
-                    override fun onCancelled(gestureDescription: GestureDescription?) {
-                        if (continuation.isActive) continuation.resume(false)
-                    }
-                },
-                null
-            )
-            if (!dispatched && continuation.isActive) {
-                continuation.resume(false)
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            if (continuation.isActive) continuation.resume(false)
+                        }
+                    },
+                    null
+                )
+                if (!dispatched && continuation.isActive) {
+                    continuation.resume(false)
+                }
+            } catch (_: Throwable) {
+                if (continuation.isActive) continuation.resume(false)
             }
         }
     }
@@ -88,21 +96,23 @@ class TftAccessibilityService : AccessibilityService() {
 
         fun isEnabledInSettings(context: Context): Boolean {
             if (_isConnected.value) return true
-            val expectedComponent = ComponentName(context, TftAccessibilityService::class.java)
-            val enabledServices = Settings.Secure.getString(
-                context.contentResolver,
-                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-            ) ?: return false
+            return runCatching {
+                val expectedComponent = ComponentName(context, TftAccessibilityService::class.java)
+                val enabledServices = Settings.Secure.getString(
+                    context.contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                ) ?: return false
 
-            val splitter = TextUtils.SimpleStringSplitter(':')
-            splitter.setString(enabledServices)
-            while (splitter.hasNext()) {
-                val componentName = ComponentName.unflattenFromString(splitter.next())
-                if (componentName == expectedComponent) {
-                    return true
+                val splitter = TextUtils.SimpleStringSplitter(':')
+                splitter.setString(enabledServices)
+                while (splitter.hasNext()) {
+                    val componentName = ComponentName.unflattenFromString(splitter.next())
+                    if (componentName == expectedComponent) {
+                        return true
+                    }
                 }
-            }
-            return false
+                false
+            }.getOrDefault(false)
         }
     }
 }

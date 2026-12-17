@@ -19,6 +19,7 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.util.DisplayMetrics
@@ -39,6 +40,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.nio.ByteBuffer
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
@@ -51,10 +53,17 @@ class ScreenVisionService : Service() {
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
+    private val displayLock = Any()
 
+    private var captureThread: HandlerThread? = null
+    private var captureHandler: Handler? = null
+
+    @Volatile
     private var fullWidthPx: Int = 1080
+    @Volatile
     private var fullHeightPx: Int = 2400
     private var captureScale = 0.5f
+    @Volatile
     private var densityDpi: Int = DisplayMetrics.DENSITY_DEFAULT
 
     private var overlayController: FloatingOverlayController? = null
@@ -63,10 +72,16 @@ class ScreenVisionService : Service() {
     private val lastTriggerTimes = mutableMapOf<String, Long>()
     private var lastMatchFinishedStamp = 0L
 
+    @Volatile
+    private var isStopping = false
+
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
-            TftAutomationStateHolder.addLog("Quyền chụp màn hình đã dừng bởi hệ thống.")
-            stopVisionAndSelf()
+            if (isStopping) return
+            TftAutomationStateHolder.addLog(
+                "Hệ thống đã ngắt quay màn hình. Hãy chọn 'Toàn màn hình' khi cấp quyền quay màn hình."
+            )
+            mainHandler.post { stopVisionAndSelf() }
         }
     }
 
@@ -74,26 +89,16 @@ class ScreenVisionService : Service() {
         override fun onDisplayAdded(displayId: Int) = Unit
         override fun onDisplayRemoved(displayId: Int) = Unit
         override fun onDisplayChanged(displayId: Int) {
-            val (newW, newH, newDpi) = readCurrentScreenMetrics()
-            if (newW != fullWidthPx || newH != fullHeightPx) {
-                fullWidthPx = newW
-                fullHeightPx = newH
-                densityDpi = newDpi
-                TftAutomationStateHolder.updateTelemetry {
-                    it.copy(
-                        screenWidthPx = newW,
-                        screenHeightPx = newH,
-                        isLandscapeDetected = newW > newH
-                    )
-                }
-                rebuildVirtualDisplay()
-            }
+            handlePotentialOrientationOrSizeChange()
         }
     }
 
     override fun onCreate() {
         super.onCreate()
         ensureNotificationChannel()
+        captureThread = HandlerThread("TftVisionCapture").apply { start() }
+        captureHandler = Handler(captureThread!!.looper)
+
         overlayController = FloatingOverlayController(
             context = this,
             onToggleBot = { toggleBotActive() },
@@ -107,7 +112,13 @@ class ScreenVisionService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        handlePotentialOrientationOrSizeChange()
+    }
+
+    private fun handlePotentialOrientationOrSizeChange() {
+        if (isStopping || mediaProjection == null) return
         val (newW, newH, newDpi) = readCurrentScreenMetrics()
+        if (newW <= 0 || newH <= 0) return
         if (newW != fullWidthPx || newH != fullHeightPx) {
             fullWidthPx = newW
             fullHeightPx = newH
@@ -119,7 +130,13 @@ class ScreenVisionService : Service() {
                     isLandscapeDetected = newW > newH
                 )
             }
-            rebuildVirtualDisplay()
+            TftAutomationStateHolder.addLog(
+                if (newW > newH) "Phát hiện xoay ngang (${newW}×${newH})"
+                else "Phát hiện xoay dọc (${newW}×${newH})"
+            )
+            captureHandler?.post {
+                resizeVirtualDisplaySafely(newW, newH, newDpi)
+            }
         }
     }
 
@@ -135,10 +152,16 @@ class ScreenVisionService : Service() {
                 }
 
                 if (resultCode == Activity.RESULT_OK && resultData != null) {
-                    promoteToForeground(isActiveBot = true)
-                    startCapture(resultCode, resultData)
-                    setBotActive(true)
-                    showOverlayIfPermitted()
+                    isStopping = false
+                    try {
+                        promoteToForeground(isActiveBot = true)
+                        startCapture(resultCode, resultData)
+                        setBotActive(true)
+                        showOverlayIfPermitted()
+                    } catch (t: Throwable) {
+                        TftAutomationStateHolder.addLog("Lỗi khởi động nhìn màn hình: ${t.message}")
+                        stopVisionAndSelf()
+                    }
                 } else {
                     TftAutomationStateHolder.addLog("Không nhận được quyền quay màn hình.")
                     stopSelf()
@@ -181,13 +204,20 @@ class ScreenVisionService : Service() {
 
     private fun startCapture(resultCode: Int, resultData: Intent) {
         val projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        mediaProjection?.unregisterCallback(projectionCallback)
-        mediaProjection?.stop()
+        synchronized(displayLock) {
+            runCatching { virtualDisplay?.release() }
+            virtualDisplay = null
+            runCatching { imageReader?.close() }
+            imageReader = null
+            runCatching { mediaProjection?.unregisterCallback(projectionCallback) }
+            runCatching { mediaProjection?.stop() }
+            mediaProjection = null
+        }
 
         val projection = projectionManager.getMediaProjection(resultCode, resultData)
         if (projection == null) {
             TftAutomationStateHolder.addLog("Khởi tạo MediaProjection thất bại.")
-            stopSelf()
+            stopVisionAndSelf()
             return
         }
         mediaProjection = projection
@@ -207,64 +237,121 @@ class ScreenVisionService : Service() {
                 currentPhaseLabel = if (w > h) "Đang quét màn hình TFT" else "Chờ xoay ngang vào TFT"
             )
         }
-        TftAutomationStateHolder.addLog("Đã bật nhìn màn hình trực tiếp (${w}x${h}).")
+        TftAutomationStateHolder.addLog("Đã bật nhìn màn hình trực tiếp (${w}×${h}).")
 
-        rebuildVirtualDisplay()
+        createInitialVirtualDisplay(projection, w, h, dpi)
         startAutomationLoops()
     }
 
-    private fun rebuildVirtualDisplay() {
-        val projection = mediaProjection ?: return
-        virtualDisplay?.release()
-        imageReader?.close()
+    private fun createInitialVirtualDisplay(
+        projection: MediaProjection,
+        widthPx: Int,
+        heightPx: Int,
+        dpi: Int
+    ) {
+        val capW = (widthPx * captureScale).roundToInt().coerceAtLeast(320)
+        val capH = (heightPx * captureScale).roundToInt().coerceAtLeast(180)
+        val handler = captureHandler ?: mainHandler
 
-        val capW = (fullWidthPx * captureScale).roundToInt().coerceAtLeast(320)
-        val capH = (fullHeightPx * captureScale).roundToInt().coerceAtLeast(180)
+        val reader = createImageReader(capW, capH, handler)
+        synchronized(displayLock) {
+            imageReader = reader
+            virtualDisplay = projection.createVirtualDisplay(
+                "TftScreenVisionDisplay",
+                capW,
+                capH,
+                dpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface,
+                null,
+                handler
+            )
+        }
+    }
 
+    /**
+     * Android 14+ forbids calling createVirtualDisplay() again after releasing a VirtualDisplay
+     * on the same MediaProjection token. Reuse VirtualDisplay via resize() + setSurface().
+     */
+    private fun resizeVirtualDisplaySafely(widthPx: Int, heightPx: Int, dpi: Int) {
+        if (isStopping) return
+        val capW = (widthPx * captureScale).roundToInt().coerceAtLeast(320)
+        val capH = (heightPx * captureScale).roundToInt().coerceAtLeast(180)
+        val handler = captureHandler ?: mainHandler
+
+        synchronized(displayLock) {
+            val vd = virtualDisplay ?: return
+            val oldReader = imageReader
+            try {
+                val newReader = createImageReader(capW, capH, handler)
+                vd.resize(capW, capH, dpi)
+                vd.setSurface(newReader.surface)
+                imageReader = newReader
+                runCatching { oldReader?.close() }
+            } catch (t: Throwable) {
+                TftAutomationStateHolder.addLog("Cảnh báo xoay màn hình: ${t.message}")
+            }
+        }
+    }
+
+    private fun createImageReader(capW: Int, capH: Int, handler: Handler): ImageReader {
         val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
         reader.setOnImageAvailableListener({ imgReader ->
-            val image = imgReader.acquireLatestImage() ?: return@setOnImageAvailableListener
+            if (isStopping) return@setOnImageAvailableListener
+            val image = try {
+                imgReader.acquireLatestImage()
+            } catch (_: Throwable) {
+                null
+            } ?: return@setOnImageAvailableListener
+
             try {
                 val plane = image.planes.firstOrNull() ?: return@setOnImageAvailableListener
                 val buffer = plane.buffer
-                val pixelStride = plane.pixelStride
+                val pixelStride = plane.pixelStride.coerceAtLeast(4)
                 val rowStride = plane.rowStride
-                val rowPadding = rowStride - pixelStride * capW
-                val paddedWidth = capW + rowPadding / pixelStride
+                val imgW = image.width.coerceAtLeast(1)
+                val imgH = image.height.coerceAtLeast(1)
+                val rowPadding = (rowStride - pixelStride * imgW).coerceAtLeast(0)
 
-                val paddedBitmap = Bitmap.createBitmap(
-                    paddedWidth,
-                    capH,
-                    Bitmap.Config.ARGB_8888
-                )
-                paddedBitmap.copyPixelsFromBuffer(buffer)
-
-                val cleanBitmap = if (paddedWidth != capW) {
-                    Bitmap.createBitmap(paddedBitmap, 0, 0, capW, capH).also {
-                        paddedBitmap.recycle()
+                val cleanBitmap = if (rowPadding == 0 && buffer.remaining() >= imgW * imgH * pixelStride) {
+                    Bitmap.createBitmap(imgW, imgH, Bitmap.Config.ARGB_8888).apply {
+                        copyPixelsFromBuffer(buffer)
                     }
                 } else {
-                    paddedBitmap
+                    // Copy row-by-row to handle Adreno/Mali stride padding and omitted trailing bytes
+                    val rowBytes = imgW * pixelStride
+                    val tightBuffer = ByteBuffer.allocateDirect(rowBytes * imgH)
+                    val rowArray = ByteArray(rowBytes)
+                    val startPos = buffer.position()
+                    for (row in 0 until imgH) {
+                        val rowOffset = startPos + row * rowStride
+                        if (rowOffset + rowBytes <= buffer.limit()) {
+                            buffer.position(rowOffset)
+                            buffer.get(rowArray, 0, rowBytes)
+                            tightBuffer.put(rowArray)
+                        } else {
+                            val avail = (buffer.limit() - rowOffset).coerceAtLeast(0)
+                            if (avail > 0) {
+                                buffer.position(rowOffset)
+                                buffer.get(rowArray, 0, avail)
+                            }
+                            tightBuffer.put(rowArray)
+                        }
+                    }
+                    tightBuffer.rewind()
+                    Bitmap.createBitmap(imgW, imgH, Bitmap.Config.ARGB_8888).apply {
+                        copyPixelsFromBuffer(tightBuffer)
+                    }
                 }
+
                 TftAutomationStateHolder.updateLatestFrame(cleanBitmap)
             } catch (_: Throwable) {
-                // Ignore transient frame copy glitches during orientation transition
+                // Ignore transient frame copy glitches during app switch or orientation change
             } finally {
-                image.close()
+                runCatching { image.close() }
             }
-        }, mainHandler)
-
-        imageReader = reader
-        virtualDisplay = projection.createVirtualDisplay(
-            "TftScreenVisionDisplay",
-            capW,
-            capH,
-            densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            reader.surface,
-            null,
-            mainHandler
-        )
+        }, handler)
+        return reader
     }
 
     private fun startAutomationLoops() {
@@ -284,89 +371,99 @@ class ScreenVisionService : Service() {
 
         engineJob = serviceScope.launch {
             while (isActive) {
-                val settings = TftAutomationStateHolder.latestSettings.value
-                val telemetry = TftAutomationStateHolder.telemetry.value
+                try {
+                    val settings = TftAutomationStateHolder.latestSettings.value
+                    val telemetry = TftAutomationStateHolder.telemetry.value
 
-                if (!telemetry.isBotActive) {
-                    delay(450L)
-                    continue
-                }
-
-                val isLandscape = fullWidthPx > fullHeightPx
-                val rules = TftAutomationStateHolder.latestRules.value.filter { it.enabled }
-                val a11yService = TftAccessibilityService.instance.value
-
-                if (!isLandscape) {
-                    updatePhaseAndHud("Chờ mở game TFT (Xoay ngang)")
-                    delay(900L)
-                    continue
-                }
-
-                if (a11yService == null) {
-                    updatePhaseAndHud("Thiếu quyền Trợ năng")
-                    delay(1200L)
-                    continue
-                }
-
-                val now = System.currentTimeMillis()
-                var executedRule: TftTriggerRule? = null
-                var sampledHexForLog: String? = null
-
-                // Priority 1: Color-matched UI prompts (Accept, Continue, Find Match)
-                for (rule in rules.filter { it.type == TriggerType.COLOR_MATCH }) {
-                    val lastFired = lastTriggerTimes[rule.id] ?: 0L
-                    if (now - lastFired < rule.cooldownSec * 1000L) continue
-
-                    val sampledColor = TftAutomationStateHolder.sampleColorAt(rule.xNorm, rule.yNorm)
-                        ?: continue
-                    val dist = ScreenColorMatcher.colorDistance(sampledColor, rule.targetColorInt)
-                    if (dist <= rule.colorTolerance) {
-                        val tapX = rule.xNorm * fullWidthPx
-                        val tapY = rule.yNorm * fullHeightPx
-                        val jitterPx = settings.jitterDp * (densityDpi / 160f)
-                        val ok = a11yService.dispatchHumanTap(tapX, tapY, jitterPx)
-                        if (ok) {
-                            lastTriggerTimes[rule.id] = now
-                            executedRule = rule
-                            sampledHexForLog = ScreenColorMatcher.toHexString(sampledColor)
-                            val confidence = ScreenColorMatcher.matchConfidencePercent(dist)
-                            handlePostRuleAction(rule, confidence, sampledHexForLog)
-                            break
-                        }
+                    if (!telemetry.isBotActive) {
+                        delay(450L)
+                        continue
                     }
-                }
 
-                // Priority 2: Periodic in-game actions when no UI prompt matched
-                if (executedRule == null) {
-                    for (rule in rules.filter { it.type == TriggerType.PERIODIC_TAP }) {
+                    val curW = fullWidthPx
+                    val curH = fullHeightPx
+                    val isLandscape = curW > curH
+                    val rules = TftAutomationStateHolder.latestRules.value.filter { it.enabled }
+                    val a11yService = TftAccessibilityService.instance.value
+
+                    if (!isLandscape) {
+                        updatePhaseAndHud("Chờ mở game TFT (Xoay ngang)")
+                        delay(900L)
+                        continue
+                    }
+
+                    if (a11yService == null) {
+                        updatePhaseAndHud("Thiếu quyền Trợ năng")
+                        delay(1200L)
+                        continue
+                    }
+
+                    val now = System.currentTimeMillis()
+                    var executedRule: TftTriggerRule? = null
+
+                    // Priority 1: Color-matched UI prompts (Accept, Continue, Find Match)
+                    for (rule in rules.filter { it.type == TriggerType.COLOR_MATCH }) {
                         val lastFired = lastTriggerTimes[rule.id] ?: 0L
                         if (now - lastFired < rule.cooldownSec * 1000L) continue
 
-                        val tapX = rule.xNorm * fullWidthPx
-                        val tapY = rule.yNorm * fullHeightPx
-                        val jitterPx = settings.jitterDp * (densityDpi / 160f)
-                        val ok = a11yService.dispatchHumanTap(tapX, tapY, jitterPx)
-                        if (ok) {
-                            lastTriggerTimes[rule.id] = now
-                            executedRule = rule
-                            TftAutomationStateHolder.updateTelemetry {
-                                it.copy(
-                                    totalTaps = it.totalTaps + 1,
-                                    lastMatchedRuleName = rule.name,
-                                    currentPhaseLabel = "Treo trận: ${rule.name}"
-                                )
+                        val sampledColor = TftAutomationStateHolder.sampleColorAt(rule.xNorm, rule.yNorm)
+                            ?: continue
+                        val dist = ScreenColorMatcher.colorDistance(sampledColor, rule.targetColorInt)
+                        if (dist <= rule.colorTolerance) {
+                            val tapX = rule.xNorm * curW
+                            val tapY = rule.yNorm * curH
+                            val jitterPx = settings.jitterDp * (densityDpi / 160f)
+                            val ok = a11yService.dispatchHumanTap(
+                                tapX, tapY, curW.toFloat(), curH.toFloat(), jitterPx
+                            )
+                            if (ok) {
+                                lastTriggerTimes[rule.id] = now
+                                executedRule = rule
+                                val sampledHex = ScreenColorMatcher.toHexString(sampledColor)
+                                val confidence = ScreenColorMatcher.matchConfidencePercent(dist)
+                                handlePostRuleAction(rule, confidence, sampledHex)
+                                break
                             }
-                            TftAutomationStateHolder.addLog("Thực hiện: ${rule.name}", isAction = true)
-                            updateHudOnly()
-                            break
                         }
                     }
-                }
 
-                val jitterDelay = if (settings.randomDelayMs > 0) {
-                    Random.nextLong(0L, settings.randomDelayMs.toLong() + 1L)
-                } else 0L
-                delay((settings.scanIntervalMs + jitterDelay).coerceAtLeast(350L))
+                    // Priority 2: Periodic in-game actions when no UI prompt matched
+                    if (executedRule == null) {
+                        for (rule in rules.filter { it.type == TriggerType.PERIODIC_TAP }) {
+                            val lastFired = lastTriggerTimes[rule.id] ?: 0L
+                            if (now - lastFired < rule.cooldownSec * 1000L) continue
+
+                            val tapX = rule.xNorm * curW
+                            val tapY = rule.yNorm * curH
+                            val jitterPx = settings.jitterDp * (densityDpi / 160f)
+                            val ok = a11yService.dispatchHumanTap(
+                                tapX, tapY, curW.toFloat(), curH.toFloat(), jitterPx
+                            )
+                            if (ok) {
+                                lastTriggerTimes[rule.id] = now
+                                executedRule = rule
+                                TftAutomationStateHolder.updateTelemetry {
+                                    it.copy(
+                                        totalTaps = it.totalTaps + 1,
+                                        lastMatchedRuleName = rule.name,
+                                        currentPhaseLabel = "Treo trận: ${rule.name}"
+                                    )
+                                }
+                                TftAutomationStateHolder.addLog("Thực hiện: ${rule.name}", isAction = true)
+                                updateHudOnly()
+                                break
+                            }
+                        }
+                    }
+
+                    val jitterDelay = if (settings.randomDelayMs > 0) {
+                        Random.nextLong(0L, settings.randomDelayMs.toLong() + 1L)
+                    } else 0L
+                    delay((settings.scanIntervalMs + jitterDelay).coerceAtLeast(350L))
+                } catch (t: Throwable) {
+                    TftAutomationStateHolder.addLog("Lỗi vòng quét: ${t.message}")
+                    delay(1000L)
+                }
             }
         }
     }
@@ -438,8 +535,10 @@ class ScreenVisionService : Service() {
             it.copy(isBotActive = active, currentPhaseLabel = phase)
         }
         TftAutomationStateHolder.addLog(if (active) "Bắt đầu tự động treo TFT." else "Đã tạm dừng tự động.")
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIFICATION_ID, buildNotification(active))
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIFICATION_ID, buildNotification(active))
+        }
         updateHudOnly()
     }
 
@@ -524,7 +623,7 @@ class ScreenVisionService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_tft)
             .setContentTitle(
                 if (isActiveBot) getString(R.string.notification_title_running)
                 else getString(R.string.notification_title_paused)
@@ -537,15 +636,21 @@ class ScreenVisionService : Service() {
     }
 
     private fun stopVisionAndSelf() {
+        if (isStopping) return
+        isStopping = true
         engineJob?.cancel()
         uptimeJob?.cancel()
-        virtualDisplay?.release()
-        virtualDisplay = null
-        imageReader?.close()
-        imageReader = null
-        mediaProjection?.unregisterCallback(projectionCallback)
-        mediaProjection?.stop()
-        mediaProjection = null
+
+        synchronized(displayLock) {
+            runCatching { virtualDisplay?.release() }
+            virtualDisplay = null
+            runCatching { imageReader?.close() }
+            imageReader = null
+            runCatching { mediaProjection?.unregisterCallback(projectionCallback) }
+            runCatching { mediaProjection?.stop() }
+            mediaProjection = null
+        }
+
         TftAutomationStateHolder.clearFrame()
         TftAutomationStateHolder.updateTelemetry {
             it.copy(
@@ -558,14 +663,18 @@ class ScreenVisionService : Service() {
         mainHandler.post {
             overlayController?.hideAll()
         }
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         stopSelf()
     }
 
     override fun onDestroy() {
+        isStopping = true
         val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
         runCatching { dm.unregisterDisplayListener(displayListener) }
         mainHandler.post { overlayController?.hideAll() }
+        captureThread?.quitSafely()
+        captureThread = null
+        captureHandler = null
         serviceScope.cancel()
         super.onDestroy()
     }
